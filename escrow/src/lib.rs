@@ -1575,6 +1575,22 @@ pub(crate) fn validate_maturity_bounds(env: &Env, maturity: u64, max_horizon: u6
     );
 }
 
+/// Shared rule for a funding deadline relative to a non-zero maturity: the deadline must be
+/// strictly before maturity and at least [`MIN_MATURITY_AFTER_FUNDING_DEADLINE_SECS`] before it.
+/// Callers are responsible for skipping the check when no maturity is configured (`maturity == 0`).
+pub(crate) fn validate_funding_deadline_against_maturity(env: &Env, deadline: u64, maturity: u64) {
+    ensure(
+        env,
+        deadline < maturity,
+        EscrowError::FundingDeadlineAtOrAfterMaturity,
+    );
+    ensure(
+        env,
+        maturity.saturating_sub(deadline) >= MIN_MATURITY_AFTER_FUNDING_DEADLINE_SECS,
+        EscrowError::MaturityTooCloseToFundingDeadline,
+    );
+}
+
 // --- Storage keys ---
 
 #[contracttype]
@@ -7304,6 +7320,8 @@ impl StarfundEscrow {
     /// - Escrow must be in **open** state (`status == 0`).
     /// - When `Some(d)`: `d` must be strictly greater than the current ledger timestamp
     ///   (same rule as [`StarfundEscrow::init`]).
+    /// - When `Some(d)` and a non-zero maturity exists: `d` must be strictly less than maturity
+    ///   and at least 30 days before it (same rule as [`StarfundEscrow::update_maturity`]).
     /// - When `None`: the stored [`DataKey::FundingDeadline`] is removed; funding becomes
     ///   unrestricted by time.
     ///
@@ -7317,6 +7335,8 @@ impl StarfundEscrow {
     /// |-----------|-------------|
     /// | Escrow not open | [`EscrowError::FundingDeadlineUpdateNotOpen`] |
     /// | `Some(d)` and `d <= now` | [`EscrowError::FundingDeadlinePassed`] |
+    /// | `Some(d)`, maturity set, and `d >= maturity` | [`EscrowError::FundingDeadlineAtOrAfterMaturity`] |
+    /// | `Some(d)`, maturity set, and `maturity - d < 30 days` | [`EscrowError::MaturityTooCloseToFundingDeadline`] |
     pub fn update_funding_deadline(env: Env, new_deadline: Option<u64>, expected_nonce: u32) {
         let escrow = Self::load_escrow_require_admin(&env);
         Self::consume_admin_nonce(&env, expected_nonce);
@@ -7336,6 +7356,9 @@ impl StarfundEscrow {
                     d > env.ledger().timestamp(),
                     EscrowError::FundingDeadlinePassed,
                 );
+                if escrow.maturity > 0 {
+                    validate_funding_deadline_against_maturity(&env, d, escrow.maturity);
+                }
                 env.storage().instance().set(&DataKey::FundingDeadline, &d);
             }
             None => {
@@ -9191,17 +9214,7 @@ impl StarfundEscrow {
             .instance()
             .get::<DataKey, u64>(&keys::funding_deadline())
         {
-            ensure(
-                &env,
-                deadline < new_maturity,
-                EscrowError::FundingDeadlineAtOrAfterMaturity,
-            );
-            ensure(
-                &env,
-                new_maturity.saturating_sub(deadline)
-                    >= MIN_MATURITY_AFTER_FUNDING_DEADLINE_SECS,
-                EscrowError::MaturityTooCloseToFundingDeadline,
-            );
+            validate_funding_deadline_against_maturity(&env, deadline, new_maturity);
         }
 
         let old_maturity = escrow.maturity;
