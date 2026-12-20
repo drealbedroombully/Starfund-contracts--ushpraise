@@ -878,7 +878,8 @@ pub enum EscrowError {
     InvestorBatchEmpty = 70,
     /// [`StarfundEscrow::set_investors_allowlisted`] exceeded [`MAX_INVESTOR_ALLOWLIST_BATCH`].
     InvestorBatchTooLarge = 71,
-    /// [`StarfundEscrow::set_allowlist_limit`] received a limit outside the allowed range.
+    /// [`StarfundEscrow::set_allowlist_limit`] received a limit outside the allowed range,
+    /// or below the current number of allowlisted investors.
     AllowlistLimitOutOfRange = 72,
     /// Adding an investor would exceed the configured allowlist capacity.
     AllowlistCapacityReached = 73,
@@ -7187,6 +7188,13 @@ impl StarfundEscrow {
         ensure(
             &env,
             limit >= MIN_ALLOWLIST_LIMIT && limit <= MAX_ALLOWLIST_LIMIT,
+            EscrowError::AllowlistLimitOutOfRange,
+        );
+        // A limit below the current allowlist size would leave existing entries
+        // over capacity, so every subsequent addition would fail.
+        ensure(
+            &env,
+            limit >= Self::allowlist_index_len(&env),
             EscrowError::AllowlistLimitOutOfRange,
         );
         env.storage()
